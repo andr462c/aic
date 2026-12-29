@@ -1,0 +1,9 @@
+# aic-base: Ubuntu plus the pieces aic needs to boot it as a VM.
+# aic adds `ca.pem` and `ssh.pub` to the build context.
+ARG BASE=docker.io/library/ubuntu:24.04
+FROM ${BASE}
+USER root
+COPY aic-setup ca.pem ssh.pub /tmp/aic/
+RUN sh /tmp/aic/aic-setup
+COPY aic-agents /tmp/aic-agents
+RUN bash /tmp/aic-agents && rm -rf /tmp/aic /tmp/aic-agents

@@ -1,0 +1,118 @@
+#!/bin/sh
+# Turns an Ubuntu container filesystem into one that boots as an aic VM.
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update
+apt-get install -y --no-install-recommends \
+    systemd systemd-sysv dbus libpam-systemd udev kmod initramfs-tools linux-image-virtual \
+    openssh-server sudo socat ca-certificates curl git podman uidmap passt fuse-overlayfs less vim-tiny iproute2 zstd dbus-user-session libnss-myhostname
+
+# Container images block services from starting; a VM must not.
+rm -f /usr/sbin/policy-rc.d
+
+# User `agent` is uid 1000, so files in shared folders match the host user.
+if old=$(getent passwd 1000 | cut -d: -f1) && [ -n "$old" ]; then
+    if [ "$old" != agent ]; then
+        usermod -l agent -d /home/agent -m "$old"
+        groupmod -n agent "$(getent group 1000 | cut -d: -f1)"
+    fi
+else
+    useradd -m -u 1000 agent
+fi
+usermod -s /bin/bash agent
+echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent
+grep -q '^agent:' /etc/subuid || echo 'agent:100000:65536' >> /etc/subuid
+grep -q '^agent:' /etc/subgid || echo 'agent:100000:65536' >> /etc/subgid
+install -d -m 700 -o 1000 -g 1000 /home/agent/.ssh
+install -m 600 -o 1000 -g 1000 /tmp/aic/ssh.pub /home/agent/.ssh/authorized_keys
+
+# Trust the proxy's CA, including tools that ignore the system store.
+cp /tmp/aic/ca.pem /usr/local/share/ca-certificates/aic-proxy.crt
+update-ca-certificates
+cat >> /etc/environment <<'ENV'
+http_proxy=http://127.0.0.1:3128
+https_proxy=http://127.0.0.1:3128
+HTTP_PROXY=http://127.0.0.1:3128
+HTTPS_PROXY=http://127.0.0.1:3128
+no_proxy=localhost,127.0.0.1
+NO_PROXY=localhost,127.0.0.1
+NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/aic-proxy.crt
+REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ENV
+cat > /etc/apt/apt.conf.d/90aic-proxy <<'APT'
+Acquire::http::Proxy "http://127.0.0.1:3128";
+Acquire::https::Proxy "http://127.0.0.1:3128";
+APT
+
+# Proxy forwarder: localhost:3128 -> host over vsock.
+cat > /etc/systemd/system/aic-proxy.service <<'UNIT'
+[Unit]
+Description=Forward the proxy port to the host over vsock
+[Service]
+# AIC_PORT comes from the kernel command line, set by `aic start`.
+ExecStart=/bin/sh -c 'exec socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr VSOCK-CONNECT:2:$${AIC_PORT:-3128}'
+Restart=always
+DynamicUser=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+# Containers: images live on /work and survive a reset. There is no network card, so containers
+# share the VM's network to reach the proxy, and get its CA.
+mkdir -p /etc/containers
+cat > /etc/containers/storage.conf <<'CONF'
+[storage]
+driver = "overlay"
+runroot = "/run/containers/storage"
+graphroot = "/var/lib/containers/storage"
+rootless_storage_path = "/work/.containers/storage"
+CONF
+cat > /etc/containers/containers.conf <<'CONF'
+[containers]
+netns = "host"
+volumes = ["/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro"]
+env = ["SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"]
+CONF
+
+# SSH over vsock only.
+cat > /etc/systemd/system/aic-ssh.socket <<'UNIT'
+[Socket]
+ListenStream=vsock::22
+Accept=yes
+[Install]
+WantedBy=sockets.target
+UNIT
+cat > /etc/systemd/system/aic-ssh@.service <<'UNIT'
+[Unit]
+Description=SSH session over vsock
+After=work.mount
+[Service]
+ExecStart=-/usr/sbin/sshd -i
+StandardInput=socket
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+KillMode=process
+UNIT
+echo 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/10-aic.conf
+systemctl enable aic-proxy.service aic-ssh.socket
+systemctl disable ssh.service ssh.socket 2>/dev/null || true
+systemctl mask systemd-networkd-wait-online.service
+systemctl set-default multi-user.target
+mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/agent   # rootless podman needs a user session
+
+echo 'vmw_vsock_virtio_transport' > /etc/modules-load.d/aic.conf
+mkdir -p /work /mnt/host
+cat > /etc/fstab <<'FSTAB'
+LABEL=aic-root / ext4 defaults 0 1
+LABEL=aic-work /work ext4 defaults,nofail 0 2
+FSTAB
+
+# The host boots these directly.
+kver=$(ls /lib/modules | sort -V | tail -1)
+update-initramfs -c -k "$kver" 2>/dev/null || update-initramfs -u -k "$kver"
+cp -L "/boot/vmlinuz-$kver" /boot/aic-vmlinuz
+cp -L "/boot/initrd.img-$kver" /boot/aic-initrd
+apt-get clean

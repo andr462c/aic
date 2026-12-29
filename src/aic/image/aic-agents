@@ -1,0 +1,33 @@
+#!/bin/bash
+# Installs Claude Code and GitHub Copilot CLI. Runs at image build time, with the host's network.
+set -euo pipefail
+# The build has no proxy; the settings in /etc/apt are for the running VM.
+apt=(apt-get -o Acquire::http::Proxy=DIRECT -o Acquire::https::Proxy=DIRECT)
+
+"${apt[@]}" update
+"${apt[@]}" install -y --no-install-recommends gnupg ripgrep
+install -d -m 0755 /etc/apt/keyrings
+key=/etc/apt/keyrings/claude-code.asc
+curl -fsSL https://downloads.claude.ai/keys/claude-code.asc -o "$key"
+fingerprints=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "pub" {p=1} $1 == "fpr" && p {print $10; p=0}')
+[ "$fingerprints" = 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE ] || { echo "unexpected Claude Code signing key" >&2; exit 1; }
+echo "deb [signed-by=$key] https://downloads.claude.ai/claude-code/apt/stable stable main" > /etc/apt/sources.list.d/claude-code.list
+"${apt[@]}" update
+"${apt[@]}" install -y claude-code
+# Updates come from rebuilding the image, so `apt-get update` in the VM need not ask for this host.
+rm /etc/apt/sources.list.d/claude-code.list
+apt-get clean
+
+curl -fsSL https://gh.io/copilot-install | PREFIX=/usr/local bash
+
+# Logins and history live on the /work disk, so they survive a rebuild or reset.
+cat >> /etc/environment <<'ENV'
+CLAUDE_CONFIG_DIR=/work/.agents/claude
+COPILOT_HOME=/work/.agents/copilot
+DISABLE_AUTOUPDATER=1
+COPILOT_AUTO_UPDATE=false
+ENV
+git config --system user.name "aic agent"
+git config --system user.email "agent@aic.invalid"
+claude --version
+copilot --version
