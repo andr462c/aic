@@ -42,21 +42,23 @@ def cmd_add(a):
         sys.exit("project name may only contain letters, digits, '.', '_' and '-'")
     if name in table:
         sys.exit(f"project {name} already exists")
-    found = subprocess.run(["git", "-C", str(top), "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True)
-    branch = found.stdout.strip()
-    if not branch or subprocess.run(["git", "-C", str(top), "rev-parse", "-q", "--verify", "HEAD"],
-                                    capture_output=True).returncode:
-        sys.exit("the repo needs a checked out branch with at least one commit")
+    current = subprocess.run(["git", "-C", str(top), "symbolic-ref", "--short", "HEAD"],
+                             capture_output=True, text=True).stdout.strip()
+    branch = a.branch or current
+    if not branch:
+        sys.exit("no branch is checked out, choose one with --branch")
+    if subprocess.run(["git", "-C", str(top), "show-ref", "--verify", "-q", f"refs/heads/{branch}"]).returncode:
+        sys.exit(f"no local branch {branch!r} with commits in {top}")
     q = shlex.quote
     remote(f"set -e; test ! -e /work/{name} || {{ echo '/work/{name} already exists' >&2; exit 1; }}; "
            f"git init -q -b {q(branch)} /work/{name}; "
            f"git -C /work/{name} config receive.denyCurrentBranch updateInstead")
-    # Only the current branch is sent. --no-verify: do not run the repo's own push hooks.
-    git(top, "push", "-q", "--no-verify", url(name), f"HEAD:refs/heads/{branch}")
+    # Only this branch is sent. --no-verify: do not run the repo's own push hooks.
+    git(top, "push", "-q", "--no-verify", url(name), f"refs/heads/{branch}:refs/heads/{branch}")
     remote(f"git -C /work/{name} config receive.denyCurrentBranch refuse")
     table[name] = {"path": str(top), "branch": branch}
     save(table)
-    print(f"{top} ({branch}) -> /work/{name}\nuncommitted changes are not included")
+    print(f"{top} ({branch}) -> /work/{name}" + ("\nuncommitted changes are not included" if branch == current else ""))
 
 
 def cmd_list(a):
@@ -68,7 +70,9 @@ def cmd_fetch(a):
     vm.need_vm()
     path = get(a.name)["path"]
     prefix = f"aic-{vm.NAME}" if vm.NAME else "aic"   # the same repo may be in several VMs
-    git(path, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--prune", "--no-write-fetch-head",
+    # Removing outdated names would also remove those of other projects from the same repo.
+    alone = sum(p["path"] == path for p in load().values()) == 1
+    git(path, "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", *(["--prune"] if alone else []), "--no-write-fetch-head",
         "--no-recurse-submodules", url(a.name), f"+refs/heads/*:refs/remotes/{prefix}/*")
     git(path, "--no-pager", "branch", "-r", "-v", "--list", f"{prefix}/*")
     print(f"review with: git diff HEAD...{prefix}/<branch>")

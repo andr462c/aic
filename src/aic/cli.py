@@ -133,7 +133,8 @@ def parser():
     add(top, "logout", credentials.cmd_logout, "forget the saved login", arg("agent", choices=list(credentials.AGENTS)), one_vm=False)
 
     proj = top.add_parser("project", help="manage clones in the VM").add_subparsers(required=True, metavar="action")
-    add(proj, "add", projects.cmd_add, "clone a host repo into the VM", arg("path"), arg("name", nargs="?"))
+    add(proj, "add", projects.cmd_add, "clone a host repo into the VM", arg("path"), arg("name", nargs="?"),
+        arg("-b", "--branch", help="local branch to send (default: the one checked out)"))
     add(proj, "list", projects.cmd_list, "list projects")
     add(proj, "rm", projects.cmd_rm, "delete the clone in the VM", arg("name"), arg("--force", action="store_true"))
     add(top, "fetch", projects.cmd_fetch, "bring the agent's commits to the host as aic/<branch>", arg("name"))

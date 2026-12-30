@@ -200,8 +200,9 @@ def cmd_start(a):
         if not alive("qemu"):
             break
         if subprocess.run([*SSH, "mountpoint -q /work"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
-            from aic import credentials, tools
+            from aic import context, credentials, tools
             credentials.sync_vm()
+            context.sync_vm()
             tools.sync_vm()
             print(f"ready in {time.time() - t:.1f}s")
             return

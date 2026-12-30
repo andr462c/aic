@@ -26,6 +26,7 @@ Copilot's own endpoints but not the rest of the GitHub API.
 ## Use
 
     aic project add ~/dev/myproject      # clone the current branch into /work/myproject
+    aic project add ~/dev/myproject myproject-x --branch x    # another local branch
     aic run -p myproject claude          # or: copilot
     aic shell myproject
     aic fetch myproject                  # agent's commits appear as aic/<branch>
@@ -43,6 +44,11 @@ Copilot's own endpoints but not the rest of the GitHub API.
 
 Rules are in `~/.config/aic/rules.conf`, VM state in `~/.local/share/aic`; named VMs use `vms/<name>` in both.
 `aic build` replaces the system disk; only `/work` is kept.
+
+## What the agents know
+
+`aic start` tells both agents about the VM: that they may use `sudo`, how approvals work, what is lost on a reset.
+The text is in `src/aic/agent-context.md`. Add your own in `~/.config/aic/context.md`.
 
 ## Several VMs
 
