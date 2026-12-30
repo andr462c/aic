@@ -144,6 +144,7 @@ def parser():
     s = add(top, "allow", lambda a: control(a.scope, id=a.id), "allow a held request (default: once)", arg("id", type=int))
     scope = s.add_mutually_exclusive_group()
     for name, text in (("once", "only this request"), ("session", "this path until aic stops"),
+                       ("domain", "this method on all paths of this domain until aic stops"),
                        ("always", "save a rule for this path"), ("host", "save a rule for this method on the whole host")):
         scope.add_argument(f"--{name}", dest="scope", action="store_const", const=name, help=text)
     s.set_defaults(scope="once")

@@ -64,6 +64,7 @@ def test_unknown_image_waits_for_user_and_can_be_polled(setup):
         for _ in range(2):          # `allow * */*` must not cover tools
             assert "Call again" in (await pull(gate, "quay.io/x/y"))[0]
         assert len(gate.pending) == 1 and fake.ran == []
+        assert "no domain" in gate.decide(1, "domain") and 1 in gate.pending
         gate.decide(1, "once")
         assert await pull(gate, "quay.io/x/y") == ("loaded", False)
         await pull(gate, "quay.io/x/y")

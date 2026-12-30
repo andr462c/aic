@@ -4,7 +4,7 @@ from pathlib import Path
 from mitmproxy import http
 from aic import credentials, rules, tools
 
-SCOPES = {"once", "session", "always", "host", "deny", "deny-always"}
+SCOPES = {"once", "session", "domain", "always", "host", "deny", "deny-always"}
 
 
 class Gate:
@@ -15,6 +15,7 @@ class Gate:
         self.pending = {}   # id -> held request
         self.once = {}      # full request -> approvals given after it had timed out
         self.session = set()
+        self.session_rules = []
         self.next_id = 1
         self.tasks = set()
         self.popups = set()
@@ -60,7 +61,8 @@ class Gate:
 
     def check(self, method, host, path):
         try:
-            verdict = rules.check(rules.load(self.rules_file), method, host, path)
+            # Deny rules in the file also win over what was allowed for the session.
+            verdict = rules.check(rules.load(self.rules_file) + self.session_rules, method, host, path)
         except ValueError as e:   # a broken rules file must not open anything
             logging.error(f"{self.rules_file}: {e}")
             return None
@@ -129,11 +131,12 @@ class Gate:
         method, host, _ = entry["target"]
         whole = f"Always allow {host}" if method == "TOOL" else f"Always {method} on {host}"
         exact = "Always this one" if method == "TOOL" else "Always this path"
+        domain = [] if method == "TOOL" else [f"--action=domain=Session: {method} on {host}"[:80]]
         body = ascii(entry["full"])[1:-1][:500].replace("&", "&amp;").replace("<", "&lt;")
         try:
             p = await asyncio.create_subprocess_exec(
                 "notify-send", "--app-name=aic", "--expire-time=0", "--action=once=Allow once", "--action=session=Allow session",
-                f"--action=always={exact}", f"--action=host={whole}"[:80],
+                *domain, f"--action=always={exact}", f"--action=host={whole}"[:80],
                 "--action=deny=Deny", f"Agent request #{entry['id']}" + (f" in VM {self.vm_name}" if self.vm_name else ""), body,
                 stdout=asyncio.subprocess.PIPE, start_new_session=True)   # `done` closes it, not `aic stop`
             self.popups.add(p)
@@ -156,11 +159,16 @@ class Gate:
     def decide(self, id, scope):
         if scope not in SCOPES or id not in self.pending:
             return "no such request"
+        if scope == "domain" and self.pending[id]["target"][0] == "TOOL":
+            return "tools have no domain, use --session or --host"
         entry = self.pending.pop(id)
         method, host, path = entry["target"]
         note = entry["full"]
         if scope == "session":
             self.session.add(entry["target"])
+        elif scope == "domain":
+            self.session_rules.append(rules.Rule("allow", (method,), rules.escape(host), "/*"))
+            note = f"{method} on {host} until aic stops"
         elif scope == "once" and not entry["waiting"]:
             self.once[entry["full"]] = self.once.get(entry["full"], 0) + 1
         elif scope in ("always", "host", "deny-always"):

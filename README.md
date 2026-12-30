@@ -37,7 +37,7 @@ Copilot's own endpoints but not the rest of the GitHub API.
     aic reset                            # fresh system disk, keeps /work
 
     aic pending
-    aic allow 3 [--session|--always|--host]
+    aic allow 3 [--session|--domain|--always|--host]
     aic deny 3 [--always]
     aic rules list|add|rm
     aic log -f

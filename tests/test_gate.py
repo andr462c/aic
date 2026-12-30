@@ -282,3 +282,20 @@ def test_relay_checks_the_sender(gate, cid, want):
         await asyncio.sleep(0.05)
         assert not gate.relay_ports
     asyncio.run(go())
+
+
+def test_domain_scope(gate):
+    async def go():
+        first, path, post, sub, parent = (flow(host="a.site.com", path="/1"), flow(host="a.site.com", path="/2?q=1"),
+                                          flow(method="POST", host="a.site.com"), flow(host="b.a.site.com"),
+                                          flow(host="site.com"))
+        t = await send(gate, first, path, post, sub, parent)
+        before = gate.rules_file.read_text()
+        assert "GET on a.site.com" in gate.decide(1, "domain")
+        await asyncio.gather(*t)
+        assert [status(f) for f in (first, path, post, sub, parent)] == ["passed", "passed", 403, 403, 403]
+        assert gate.rules_file.read_text() == before      # only for this session
+        assert gate.check("GET", "a.site.com", "/x/../y") is None
+        gate.rules_file.write_text("deny * a.site.com/private/*\n")
+        assert gate.check("GET", "a.site.com", "/private/x") == "deny"
+    asyncio.run(go())
